@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and lint dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ make mingw-w64 python3 shellcheck
+
+      - name: Fetch OpenVR v2.15.6 headers
+        run: |
+          git init -q /tmp/openvr
+          git -C /tmp/openvr fetch --depth 1 https://github.com/ValveSoftware/openvr.git 0924064316de3effbcd1acf1e309182a2deb1c05
+          git -C /tmp/openvr checkout -q FETCH_HEAD
+
+      - name: Build, test, lint, and package release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          make all MINGW_CFLAGS="-Werror" CXXFLAGS="-Werror" OPENVR_CFLAGS="-I/tmp/openvr/headers"
+          make test
+          make test-asan
+          setarch "$(uname -m)" -R make test-tsan
+          shellcheck scripts/*.sh tests/test_scripts.sh .github/scripts/*.sh
+          python3 -c 'import ast, pathlib; [ast.parse(p.read_text(encoding="utf-8"), str(p)) for p in sorted(pathlib.Path("scripts").glob("*.py"))]'
+          udevadm verify --resolve-names=never udev/*.rules
+          bash .github/scripts/package.sh "$TAG" /tmp/openvr/LICENSE
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          archive="dist/beyond-eyetracking-linux-${TAG}-linux-x86_64.tar.gz"
+          gh release create "$TAG" "$archive" dist/SHA256SUMS \
+            -R "${GITHUB_REPOSITORY}" \
+            --verify-tag \
+            --title "$TAG" \
+            --generate-notes
